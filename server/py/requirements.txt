@@ -1,0 +1,6 @@
+faster-whisper>=1.1
+fastapi
+uvicorn
+# CUDA 12 libraries for GPU inference (faster-whisper falls back to CPU if these can't be used)
+nvidia-cublas-cu12
+nvidia-cudnn-cu12==9.*

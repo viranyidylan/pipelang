@@ -1,0 +1,12 @@
+{
+  "name": "pipelang",
+  "private": true,
+  "scripts": {
+    "dev": "concurrently -n server,client,whisper -c blue,green,magenta \"npm --prefix server run dev\" \"npm --prefix client run dev\" \"npm --prefix server run aligner\"",
+    "postinstall": "npm --prefix server install && npm --prefix client install",
+    "test": "npm --prefix server test"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.0"
+  }
+}
