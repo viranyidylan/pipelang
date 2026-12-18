@@ -49,7 +49,8 @@ export const api = {
   createFromMedia: (lang, title, file) => upload('/api/texts/from-media', file, { 'X-Lang': lang, 'X-Title': encodeURIComponent(title) }),
   uploadMedia: (textId, file) => upload(`/api/texts/${textId}/media`, file),
   realign: (textId) => req('POST', `/api/texts/${textId}/media/align`),
-  setKnown: (lang, lemma, known) => req(known ? 'PUT' : 'DELETE', `/api/known/${lang}/${encodeURIComponent(lemma)}`),
+  // mark: 'known' | 'familiar' | 'ignored', or null to clear it.
+  setMark: (lang, lemma, mark) => req(mark ? 'PUT' : 'DELETE', `/api/marks/${lang}/${encodeURIComponent(lemma)}${mark ? `/${mark}` : ''}`),
   setSeen: (lang, word, seen) => req(seen ? 'PUT' : 'DELETE', `/api/seen/${lang}/${encodeURIComponent(word)}`),
   audioAll: (textId) => req('POST', `/api/texts/${textId}/audio`),
   audio: (sentenceId) => req('POST', `/api/sentences/${sentenceId}/audio`),

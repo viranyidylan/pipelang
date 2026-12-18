@@ -52,16 +52,29 @@ if (seenCols.length && !seenCols.includes('lang')) {
 }
 db.exec(seenTable);
 
-// Loop mode's step-3 notes (key words + grammar pattern), one per chunk (chunks.js), made once.
-db.exec(`
-  CREATE TABLE IF NOT EXISTS chunk_notes (
+// Loop mode's step-3 notes, one per chunk (chunks.js) and size, made once. The size is part of the key
+// because each size's notes are pitched at its level (translate.js chunkNotes).
+// Notes from before sizes had their own notes were made with one prompt (pitched at A2) for every size:
+// they keep size '' and still serve easy, medium and hard (getChunkNotes), so they aren't paid for again.
+const notesTable = `CREATE TABLE IF NOT EXISTS chunk_notes (
     text_id INTEGER NOT NULL REFERENCES texts(id) ON DELETE CASCADE,
+    size TEXT NOT NULL,
     first_idx INTEGER NOT NULL,
     last_idx INTEGER NOT NULL,
     notes_json TEXT NOT NULL,
-    PRIMARY KEY (text_id, first_idx, last_idx)
-  );
-`);
+    PRIMARY KEY (text_id, size, first_idx, last_idx)
+  );`;
+const notesCols = db.prepare('PRAGMA table_info(chunk_notes)').all().map((c) => c.name);
+if (notesCols.length && !notesCols.includes('size')) {
+  db.exec(`BEGIN;
+    ALTER TABLE chunk_notes RENAME TO chunk_notes_old;
+    ${notesTable}
+    INSERT INTO chunk_notes (text_id, size, first_idx, last_idx, notes_json)
+      SELECT text_id, '', first_idx, last_idx, notes_json FROM chunk_notes_old;
+    DROP TABLE chunk_notes_old;
+    COMMIT;`);
+}
+db.exec(notesTable);
 
 // Collections: an ordered list of lessons (texts). kind: 'playlist' (a YouTube playlist, one lesson
 // per video), 'parts' (one long recording split into ~30-min parts) or 'own' (grouped by hand).
@@ -90,6 +103,10 @@ addColumns('sentences', {
 
 // Known-word counts. Counted by lemma (see lemmas.js for why). text_lemmas is each text's tally of
 // lemma keys, rebuilt by rebuildTextLemmas, so stats are one SQL join. known_words is marked by hand only.
+// text_forms from before ignored words had no lemma column (stats need it to leave ignored words out of
+// "% seen"): it's dropped here, and lemmatizeAll rebuilds it at startup from stored lemmas (free, local).
+const formCols = db.prepare('PRAGMA table_info(text_forms)').all().map((c) => c.name);
+if (formCols.length && !formCols.includes('lemma')) db.exec('DROP TABLE text_forms');
 db.exec(`
   CREATE TABLE IF NOT EXISTS text_lemmas (
     text_id INTEGER NOT NULL REFERENCES texts(id) ON DELETE CASCADE,
@@ -98,16 +115,28 @@ db.exec(`
     PRIMARY KEY (text_id, lemma)
   );
   -- Each text's tally of surface forms (wordKey), for "% seen": seen_words holds forms, not lemmas.
+  -- With each form's lemma, so ignored words can be left out (a form with two lemmas has two rows).
   CREATE TABLE IF NOT EXISTS text_forms (
     text_id INTEGER NOT NULL REFERENCES texts(id) ON DELETE CASCADE,
     form TEXT NOT NULL,
+    lemma TEXT NOT NULL,
     n INTEGER NOT NULL,
-    PRIMARY KEY (text_id, form)
+    PRIMARY KEY (text_id, form, lemma)
   );
   CREATE TABLE IF NOT EXISTS known_words (
     lang TEXT NOT NULL,
     lemma TEXT NOT NULL,
     known_at TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (lang, lemma)
+  );
+  -- The other marks you can give a lemma by hand in the pop-up. A lemma has at most one mark, known included
+  -- (setMark). familiar: on the way to known, a highlight only, counted nowhere. ignored: names, numbers,
+  -- loanwords: left out of every count (not a word to learn), and clicking it doesn't mark it seen.
+  CREATE TABLE IF NOT EXISTS word_marks (
+    lang TEXT NOT NULL,
+    lemma TEXT NOT NULL,
+    mark TEXT NOT NULL CHECK (mark IN ('familiar', 'ignored')),
+    marked_at TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (lang, lemma)
   );
 `);
@@ -294,6 +323,10 @@ export function getText(id) {
   const lemmaSet = [...new Set(sentences.flatMap((s) => s.lemmas.filter(Boolean)))];
   const known = db.prepare('SELECT lemma FROM known_words WHERE lang = ? AND lemma IN (SELECT value FROM json_each(?))')
     .all(t.lang, JSON.stringify(lemmaSet)).map((r) => r.lemma);
+  const marked = db.prepare('SELECT lemma, mark FROM word_marks WHERE lang = ? AND lemma IN (SELECT value FROM json_each(?))')
+    .all(t.lang, JSON.stringify(lemmaSet));
+  const familiar = marked.filter((r) => r.mark === 'familiar').map((r) => r.lemma);
+  const ignored = marked.filter((r) => r.mark === 'ignored').map((r) => r.lemma);
   const forms = [...new Set(sentences.flatMap((s) => s.tokens.filter((k) => k.w).map((k) => wordKey(k.t, t.lang))))];
   const seen = db.prepare('SELECT word FROM seen_words WHERE lang = ? AND word IN (SELECT value FROM json_each(?))')
     .all(t.lang, JSON.stringify(forms)).map((r) => r.word);
@@ -305,7 +338,7 @@ export function getText(id) {
     collection = { id: c.id, title: c.title, position: k + 1, count: ids.length, prevId: ids[k - 1] ?? null, nextId: ids[k + 1] ?? null };
   }
   return {
-    id: t.id, lang: t.lang, title: t.title, created_at: t.created_at, media: media || null, seen, known, sentences,
+    id: t.id, lang: t.lang, title: t.title, created_at: t.created_at, media: media || null, seen, known, familiar, ignored, sentences,
     chunks: Object.fromEntries(Object.entries(SIZES).map(([k, n]) => [k, chunkSentences(sentences, n)])), collection, done: Boolean(t.done_at),
   };
 }
@@ -357,16 +390,19 @@ export function rebuildTextLemmas(textId) {
   const add = (m, k) => m.set(k, (m.get(k) ?? 0) + 1);
   for (const r of db.prepare('SELECT * FROM sentences WHERE text_id = ?').all(textId)) {
     const s = rowToSentence(r);
-    for (const k of lemmaKeys(s, t.lang)) if (k) add(counts, k);
-    for (const tok of s.tokens) if (tok.w) add(forms, wordKey(tok.t, t.lang));
+    lemmaKeys(s, t.lang).forEach((k, i) => {
+      if (!k) return;
+      add(counts, k);
+      add(forms, JSON.stringify([wordKey(s.tokens[i].t, t.lang), k]));
+    });
   }
   transaction(() => {
     db.prepare('DELETE FROM text_lemmas WHERE text_id = ?').run(textId);
     db.prepare('DELETE FROM text_forms WHERE text_id = ?').run(textId);
     const ins = db.prepare('INSERT INTO text_lemmas (text_id, lemma, n) VALUES (?, ?, ?)');
     for (const [k, n] of counts) ins.run(textId, k, n);
-    const insF = db.prepare('INSERT INTO text_forms (text_id, form, n) VALUES (?, ?, ?)');
-    for (const [k, n] of forms) insF.run(textId, k, n);
+    const insF = db.prepare('INSERT INTO text_forms (text_id, form, lemma, n) VALUES (?, ?, ?, ?)');
+    for (const [k, n] of forms) insF.run(textId, ...JSON.parse(k), n);
   });
 }
 
@@ -379,10 +415,17 @@ export function textsNeedingLemmas() {
     .all(JSON.stringify(Object.keys(LANGUAGES).filter((l) => LANGUAGES[l].simplemma))).map((r) => r.id);
 }
 
-export function setKnown(lang, lemma, known) {
+export const MARKS = ['known', 'familiar', 'ignored'];
+
+// Gives a lemma one mark (MARKS), replacing any other, or none (null). Known stays in its own table.
+export function setMark(lang, lemma, mark) {
   const key = wordKey(lemma, lang);
-  if (known) db.prepare('INSERT OR IGNORE INTO known_words (lang, lemma) VALUES (?, ?)').run(lang, key);
-  else db.prepare('DELETE FROM known_words WHERE lang = ? AND lemma = ?').run(lang, key);
+  transaction(() => {
+    db.prepare('DELETE FROM known_words WHERE lang = ? AND lemma = ?').run(lang, key);
+    db.prepare('DELETE FROM word_marks WHERE lang = ? AND lemma = ?').run(lang, key);
+    if (mark === 'known') db.prepare('INSERT INTO known_words (lang, lemma) VALUES (?, ?)').run(lang, key);
+    else if (mark) db.prepare('INSERT INTO word_marks (lang, lemma, mark) VALUES (?, ?, ?)').run(lang, key, mark);
+  });
 }
 
 export function seenCounts() {
@@ -393,23 +436,27 @@ export function knownCounts() {
   return Object.fromEntries(db.prepare('SELECT lang, COUNT(*) AS n FROM known_words GROUP BY lang').all().map((r) => [r.lang, r.n]));
 }
 
-// Stats columns for a texts row `t`: distinct lemmas, known ones, running words, known running words.
+// Stats columns for a texts row `t`: distinct lemmas, known ones, running words, known running words,
+// seen running words. Ignored lemmas are left out of all of them. (A lemma has one mark, so a known one
+// is never ignored.)
+const NOT_IGNORED = (lang) => `NOT EXISTS (SELECT 1 FROM word_marks m WHERE m.lang = ${lang} AND m.lemma = l.lemma AND m.mark = 'ignored')`;
 const TEXT_STATS = `
-  (SELECT COUNT(*) FROM text_lemmas l WHERE l.text_id = t.id) AS lemma_count,
+  (SELECT COUNT(*) FROM text_lemmas l WHERE l.text_id = t.id AND ${NOT_IGNORED('t.lang')}) AS lemma_count,
   (SELECT COUNT(*) FROM text_lemmas l JOIN known_words k ON k.lang = t.lang AND k.lemma = l.lemma WHERE l.text_id = t.id) AS known_count,
-  (SELECT COALESCE(SUM(n), 0) FROM text_lemmas l WHERE l.text_id = t.id) AS token_count,
+  (SELECT COALESCE(SUM(n), 0) FROM text_lemmas l WHERE l.text_id = t.id AND ${NOT_IGNORED('t.lang')}) AS token_count,
   (SELECT COALESCE(SUM(l.n), 0) FROM text_lemmas l JOIN known_words k ON k.lang = t.lang AND k.lemma = l.lemma WHERE l.text_id = t.id) AS known_tokens,
-  (SELECT COALESCE(SUM(f.n), 0) FROM text_forms f JOIN seen_words w ON w.lang = t.lang AND w.word = f.form WHERE f.text_id = t.id) AS seen_tokens`;
+  (SELECT COALESCE(SUM(l.n), 0) FROM text_forms l JOIN seen_words w ON w.lang = t.lang AND w.word = l.form
+     WHERE l.text_id = t.id AND ${NOT_IGNORED('t.lang')}) AS seen_tokens`;
 // The same over a whole collection `c` (a lemma in several lessons counts once).
 const COLLECTION_STATS = `
-  (SELECT COUNT(DISTINCT l.lemma) FROM text_lemmas l JOIN texts x ON x.id = l.text_id WHERE x.collection_id = c.id) AS lemma_count,
+  (SELECT COUNT(DISTINCT l.lemma) FROM text_lemmas l JOIN texts x ON x.id = l.text_id WHERE x.collection_id = c.id AND ${NOT_IGNORED('c.lang')}) AS lemma_count,
   (SELECT COUNT(DISTINCT l.lemma) FROM text_lemmas l JOIN texts x ON x.id = l.text_id
      JOIN known_words k ON k.lang = c.lang AND k.lemma = l.lemma WHERE x.collection_id = c.id) AS known_count,
-  (SELECT COALESCE(SUM(l.n), 0) FROM text_lemmas l JOIN texts x ON x.id = l.text_id WHERE x.collection_id = c.id) AS token_count,
+  (SELECT COALESCE(SUM(l.n), 0) FROM text_lemmas l JOIN texts x ON x.id = l.text_id WHERE x.collection_id = c.id AND ${NOT_IGNORED('c.lang')}) AS token_count,
   (SELECT COALESCE(SUM(l.n), 0) FROM text_lemmas l JOIN texts x ON x.id = l.text_id
      JOIN known_words k ON k.lang = c.lang AND k.lemma = l.lemma WHERE x.collection_id = c.id) AS known_tokens,
-  (SELECT COALESCE(SUM(f.n), 0) FROM text_forms f JOIN texts x ON x.id = f.text_id
-     JOIN seen_words w ON w.lang = c.lang AND w.word = f.form WHERE x.collection_id = c.id) AS seen_tokens`;
+  (SELECT COALESCE(SUM(l.n), 0) FROM text_forms l JOIN texts x ON x.id = l.text_id
+     JOIN seen_words w ON w.lang = c.lang AND w.word = l.form WHERE x.collection_id = c.id AND ${NOT_IGNORED('c.lang')}) AS seen_tokens`;
 
 export function setSeen(lang, word, seen) {
   const key = wordKey(word, lang);
@@ -438,17 +485,19 @@ export function saveTranslation(id, translation) {
   db.prepare(`UPDATE sentences SET translation = ?, translated_at = datetime('now') WHERE id = ?`).run(translation, id);
 }
 
-export function getChunkNotes(textId, from, to) {
-  const r = db.prepare('SELECT notes_json FROM chunk_notes WHERE text_id = ? AND first_idx = ? AND last_idx = ?').get(textId, from, to);
+// Falls back to the pre-level notes (size '') for every size but beginner, whose notes are much more basic.
+export function getChunkNotes(textId, size, from, to) {
+  const r = db.prepare(`SELECT notes_json FROM chunk_notes WHERE text_id = ? AND first_idx = ? AND last_idx = ?
+    AND (size = ? OR (size = '' AND ? != 'beginner')) ORDER BY size = '' LIMIT 1`).get(textId, from, to, size, size);
   const notes = r ? JSON.parse(r.notes_json) : null;
   // Notes from before the "points" format (a word list + patterns) count as missing, so that chunk's
   // notes are made again in the new format the next time step 3 is opened (one Gemini call).
   return notes?.points ? notes : null;
 }
 
-export function saveChunkNotes(textId, from, to, notes) {
-  db.prepare('INSERT OR REPLACE INTO chunk_notes (text_id, first_idx, last_idx, notes_json) VALUES (?, ?, ?, ?)')
-    .run(textId, from, to, JSON.stringify(notes));
+export function saveChunkNotes(textId, size, from, to, notes) {
+  db.prepare('INSERT OR REPLACE INTO chunk_notes (text_id, size, first_idx, last_idx, notes_json) VALUES (?, ?, ?, ?, ?)')
+    .run(textId, size, from, to, JSON.stringify(notes));
 }
 
 export function saveWords(id, words) {

@@ -19,7 +19,8 @@ const mode = ref(savedStep ? 'loop' : localStorage.getItem('mode') === 'page' ? 
 const paged = computed(() => mode.value !== 'sentence'); // page and loop mode share the page machinery
 const step = ref(savedStep || 1); // loop mode's step, 1–5
 // Loop chunk size, for all texts: the server sends chunks for each (server/chunks.js SIZES).
-const LOOP_SIZES = [['easy', '~40 words'], ['medium', '~120 words'], ['hard', '~180 words']];
+// Step 3's notes are pitched at the size's level: beginner (one sentence) points out the very basics.
+const LOOP_SIZES = [['beginner', '1 sentence'], ['easy', '~40 words'], ['medium', '~120 words'], ['hard', '~180 words']];
 const loopSize = ref(LOOP_SIZES.some(([k]) => k === localStorage.getItem('loopSize')) ? localStorage.getItem('loopSize') : 'medium');
 const showTranslation = ref(false);
 const selected = ref(null); // pinned popup: { sid, i } (sentence id, token index)
@@ -170,15 +171,21 @@ function setSeen(tok, value) {
   api.setSeen(lang, key, value).catch(() => applySeen(key, !value));
 }
 
-// --- Known words: marked by hand in the pop-up, counted by lemma (s.lemmas[i], from the server) ---
-const known = ref(new Set());
-const isKnown = (s, i) => Boolean(s.lemmas?.[i]) && known.value.has(s.lemmas[i]);
-function setKnownWord(s, i, value) {
+// --- Marks, set by hand in the pop-up, by lemma (s.lemmas[i], from the server): familiar → known, or ignored.
+// One per lemma. Known counts towards "% known"; familiar is a highlight only; ignored words (names, numbers,
+// loanwords) are left out of every count, and clicking one doesn't mark it seen.
+const marks = ref(new Map()); // lemma -> 'known' | 'familiar' | 'ignored'
+const marksFrom = (t) => new Map([...t.known.map((k) => [k, 'known']), ...t.familiar.map((k) => [k, 'familiar']),
+  ...t.ignored.map((k) => [k, 'ignored'])]);
+const markOf = (s, i) => marks.value.get(s.lemmas?.[i]) ?? null;
+const isIgnored = (s, i) => markOf(s, i) === 'ignored';
+function setMark(s, i, mark) {
   const lemma = s.lemmas?.[i];
-  if (!lemma || known.value.has(lemma) === value) return;
-  const apply = (v) => { const next = new Set(known.value); if (v) next.add(lemma); else next.delete(lemma); known.value = next; };
-  apply(value);
-  api.setKnown(lang, lemma, value).catch(() => apply(!value));
+  const before = marks.value.get(lemma) ?? null;
+  if (!lemma || before === mark) return;
+  const apply = (m) => { const next = new Map(marks.value); if (m) next.set(lemma, m); else next.delete(lemma); marks.value = next; };
+  apply(mark);
+  api.setMark(lang, lemma, mark).catch(() => apply(before));
 }
 // Distinct lemmas known, and coverage: the share of running words that are known (what research
 // ties to comprehension: ~95% to follow a text with help, ~98% to read it comfortably).
@@ -188,13 +195,13 @@ const knownStats = computed(() => {
   let tokens = 0, seenTokens = 0, knownTokens = 0;
   for (const s of sentences.value) {
     s.tokens.forEach((tok, i) => {
-      if (!tok.w) return;
+      if (!tok.w || isIgnored(s, i)) return;
       tokens++;
       if (isSeen(tok)) seenTokens++;
       const k = s.lemmas?.[i];
       if (!k) return;
       lemmas.add(k);
-      if (known.value.has(k)) { knownTokens++; knownLemmas.add(k); }
+      if (marks.value.get(k) === 'known') { knownTokens++; knownLemmas.add(k); }
     });
   }
   return coverageText({ seenTokens, knownTokens, tokens, knownLemmas: knownLemmas.size, lemmas: lemmas.size });
@@ -211,7 +218,7 @@ async function listenWord(s, i) {
 const selectedIn = (s) => (selected.value?.sid === s.id ? selected.value.i : null);
 
 function clickWord(s, tok, i) {
-  setSeen(tok, true);
+  if (!isIgnored(s, i)) setSeen(tok, true);
   selected.value = selectedIn(s) === i ? null : { sid: s.id, i };
   ensure(s, 'words');
   // In page mode, the clicked sentence becomes the place to zoom into / play from.
@@ -332,7 +339,7 @@ async function refreshMedia() {
     // An audio-only lesson just got its transcript: take the whole new text.
     text.value = fresh;
     seen.value = new Set(fresh.seen);
-    known.value = new Set(fresh.known);
+    marks.value = marksFrom(fresh);
     pos.value = 0;
     if (mode.value === 'sentence') { load(current.value); load(sentences.value[1]); }
   } else text.value.media = fresh.media;
@@ -551,7 +558,7 @@ function onKey(e) {
 onMounted(async () => {
   text.value = await api.getText(props.textId);
   seen.value = new Set(text.value.seen);
-  known.value = new Set(text.value.known);
+  marks.value = marksFrom(text.value);
   const saved = Number(localStorage.getItem(posKey) ?? 0);
   pos.value = Math.min(saved, Math.max(sentences.value.length - 1, 0));
   if (savedStep) { await nextTick(); step.value = savedStep; } // the pos watcher has just reset it to 1
@@ -584,7 +591,7 @@ onBeforeUnmount(() => {
       <span v-if="knownStats" class="muted" :title="knownStats.title">{{ knownStats.text }}</span>
       <span class="muted">
         <template v-if="mode === 'sentence'">{{ pos + 1 }} / {{ sentences.length }}</template>
-        <template v-else-if="mode === 'loop'">Chunk {{ pageIdx + 1 }} / {{ pages.length }}</template>
+        <template v-else-if="mode === 'loop'">{{ loopSize === 'beginner' ? 'Sentence' : 'Chunk' }} {{ pageIdx + 1 }} / {{ pages.length }}</template>
         <template v-else>Page {{ pageIdx + 1 }} / {{ pages.length }}</template>
       </span>
     </header>
@@ -645,12 +652,12 @@ onBeforeUnmount(() => {
           :words-loading="isLoadingFor(current, 'words')"
           :words-error="errorOf(current, 'words')"
           :is-seen="isSeen"
-          :is-known="isKnown"
-          @known="(i, v) => setKnownWord(current, i, v)"
+          :mark-of="markOf"
+          @mark="(i, m) => setMark(current, i, m)"
           @listen="(i) => listenWord(current, i)"
           @word-click="(tok, i) => clickWord(current, tok, i)"
           @retry-words="ensure(current, 'words')"
-          @unsee="(tok) => setSeen(tok, false)"
+          @seen="(tok, v) => setSeen(tok, v)"
         />
       </p>
     </template>
@@ -671,14 +678,14 @@ onBeforeUnmount(() => {
                 :words-error="errorOf(sentences[i], 'words')"
                 :is-seen="isSeen"
                 :is-noted="isNoted"
-                :is-known="isKnown"
-                @known="(j, v) => setKnownWord(sentences[i], j, v)"
+                :mark-of="markOf"
+                @mark="(j, m) => setMark(sentences[i], j, m)"
                 @listen="(j) => listenWord(sentences[i], j)"
                 :lookups="lookupsOn"
                 @word-hover="glossPara(para)"
                 @word-click="(tok, j) => clickWord(sentences[i], tok, j)"
                 @retry-words="ensure(sentences[i], 'words')"
-                @unsee="(tok) => setSeen(tok, false)"
+                @seen="(tok, v) => setSeen(tok, v)"
               /></span>{{ ' ' }}
           </template>
         </p>
@@ -698,19 +705,20 @@ onBeforeUnmount(() => {
         <div v-for="pt in chunkNotes.points" :key="pt.title" class="notes-point">
           <p class="notes-title"><span class="notes-kind">{{ pt.kind }}</span> <strong>{{ pt.title }}</strong></p>
           <p class="notes-quote">“{{ pt.quote }}”</p>
+          <p v-if="pt.breakdown" class="notes-pattern"><span class="muted">{{ pt.focus }}</span> {{ pt.breakdown }}</p>
           <p>{{ pt.explanation }}</p>
           <p class="notes-pattern"><span class="muted">Pattern</span> {{ pt.pattern }}</p>
           <p class="notes-example"><span class="muted">Try</span> {{ pt.example }}
             <span class="muted">· {{ pt.exampleTranslation }}</span></p>
         </div>
-        <p v-if="!chunkNotes.points.length" class="muted">Nothing stands out in this chunk.</p>
+        <p v-if="!chunkNotes.points.length" class="muted">Nothing stands out in this {{ loopSize === 'beginner' ? 'sentence' : 'chunk' }}.</p>
       </template>
     </div>
 
     <div class="audio">
       <button v-if="canListen" :class="{ big: mode === 'loop' }" @click="togglePlay">
         {{ playing ? (generating ? '… Generating' : '■ Stop')
-          : mode === 'loop' ? '▶ Play chunk' : mode === 'page' ? '▶ Listen to page' : '▶ Listen' }} (P)
+          : mode === 'loop' ? (loopSize === 'beginner' ? '▶ Play sentence' : '▶ Play chunk') : mode === 'page' ? '▶ Listen to page' : '▶ Listen' }} (P)
       </button>
       <label v-if="canListen" class="muted">Speed
         <select v-model.number="rate">
@@ -763,7 +771,7 @@ onBeforeUnmount(() => {
     <nav v-if="mode === 'loop'" class="nav">
       <button :disabled="step === 1" @click="setStep(step - 1)">← Back</button>
       <button v-if="step === 5 && atEnd && collection?.nextId" @click="emit('open', collection.nextId)">Next lesson →</button>
-      <button v-else :disabled="step === 5 && atEnd" @click="nextStep">{{ step < 5 ? 'Next step' : 'Next chunk' }} →</button>
+      <button v-else :disabled="step === 5 && atEnd" @click="nextStep">{{ step < 5 ? 'Next step' : loopSize === 'beginner' ? 'Next sentence' : 'Next chunk' }} →</button>
     </nav>
     <nav v-else class="nav">
       <button :disabled="atStart" @click="go(-1)">← {{ mode === 'page' ? 'Prev page' : 'Prev' }}</button>

@@ -19,7 +19,7 @@ export const raw = {
   translate: (text, lang) => translateSentence(text, lang),
   gloss: (text, tokens, lang) => glossWords(text, tokens, lang),
   glossBatch: (sentences, lang) => glossBatch(sentences, lang),
-  notes: (passage, lang) => chunkNotes(passage, lang),
+  notes: (sentences, lang, size) => chunkNotes(sentences, lang, size),
   tts: (text, lang, neighbours) => synthesize(text, lang, neighbours),
   transcribe: (path, lang, onProgress) =>
     (scribeAvailable() ? scribeWords(path, LANGUAGES[lang].stt) : whisperWords(path, lang, onProgress)),
@@ -53,12 +53,13 @@ export const providers = {
     if (new Set(sentences.map((s) => s.lang)).size > 1) throw new GuardrailError('one gloss batch mixes languages');
     return raw.glossBatch(sentences.map((s) => ({ text: s.text, tokens: s.tokens })), sentences[0].lang);
   },
-  // Loop-mode step-3 notes for sentences from..to of a text.
-  notes(textId, from, to, passage, lang) {
-    if (db.getChunkNotes(textId, from, to)) {
-      throw new GuardrailError(`text ${textId} chunk ${from}–${to} already has notes; refusing to pay for them again`);
+  // Loop-mode step-3 notes for sentences from..to of a text, pitched at a size's level.
+  // sentences: [{ text, translation }] of the chunk, in order.
+  notes(textId, size, from, to, sentences, lang) {
+    if (db.getChunkNotes(textId, size, from, to)) {
+      throw new GuardrailError(`text ${textId} ${size} chunk ${from}–${to} already has notes; refusing to pay for them again`);
     }
-    return raw.notes(passage, lang);
+    return raw.notes(sentences, lang, size);
   },
   tts(s, neighbours) {
     const { tts, name } = LANGUAGES[s.lang];

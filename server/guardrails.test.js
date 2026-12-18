@@ -78,7 +78,7 @@ try {
       assert.equal(again.body.cached, true, `${route} came from the cache the third time`);
       assert.equal(calls[kind], 1, `${route}: ${kind} called ${calls[kind]} times for one sentence`);
     }
-    // Loop-mode notes: once per chunk.
+    // Loop-mode notes: once per chunk and size.
     const notesUrl = `/api/texts/${s.textId}/chunks/medium/0/notes`;
     const notes = [...(await Promise.all([post(notesUrl), post(notesUrl)])), await post(notesUrl)];
     assert.ok(notes.every((r) => r.status === 200), JSON.stringify(notes));
@@ -86,7 +86,19 @@ try {
     assert.equal(calls.notes, 1, `notes called ${calls.notes} times for one chunk`);
     // G1 at the boundary: even code that skips the cache can't pay twice.
     await assert.rejects(async () => providers.translate(db.getSentence(s.id)), /Guardrail/);
-    await assert.rejects(async () => providers.notes(s.textId, 0, 0, 'x', 'de'), /Guardrail/);
+    await assert.rejects(async () => providers.notes(s.textId, 'medium', 0, 0, 'x', 'de'), /Guardrail/);
+    // Each size's notes are pitched at its level, so the same sentence range is made once per size.
+    const beginnerUrl = `/api/texts/${s.textId}/chunks/beginner/0/notes`;
+    assert.equal((await post(beginnerUrl)).body.cached, false);
+    assert.equal((await post(beginnerUrl)).body.cached, true);
+    assert.equal(calls.notes, 2, 'beginner notes are their own call, made once');
+    // Notes from before levels (size '') still serve easy/medium/hard, but not beginner.
+    const [o] = (await newText('de', 'Der Hund schläft.')).sentences;
+    db.saveChunkNotes(o.textId, '', 0, 0, { points: [] });
+    assert.equal((await post(`/api/texts/${o.textId}/chunks/hard/0/notes`)).body.cached, true);
+    assert.equal(calls.notes, 2, 'old notes served hard without a call');
+    assert.equal((await post(`/api/texts/${o.textId}/chunks/beginner/0/notes`)).body.cached, false);
+    assert.equal(calls.notes, 3);
     // G3: no AI voice for Xhosa, and no call made.
     const [x] = (await newText('xh', 'Molo.')).sentences;
     assert.equal((await post(`/api/sentences/${x.id}/audio`)).status, 400);
@@ -226,13 +238,27 @@ try {
     const stats = () => db.listTexts('de').texts.find((x) => x.id === id);
     // die, katze (katze + katzen), sah, schlief -> 4 lemmas; 7 running words
     assert.deepEqual([stats().lemma_count, stats().token_count, stats().known_count], [4, 7, 0]);
-    assert.equal((await fetch(`${base}/api/known/de/Katze`, { method: 'PUT' })).status, 204);
+    const mark = (lemma, m) => fetch(`${base}/api/marks/de/${lemma}${m ? `/${m}` : ''}`, { method: m ? 'PUT' : 'DELETE' });
+    assert.equal((await mark('Katze', 'known')).status, 204);
     assert.deepEqual([stats().known_count, stats().known_tokens], [1, 3], 'Katze and Katzen both count as known');
     assert.deepEqual(db.getText(id).known, ['katze']);
     await fetch(`${base}/api/seen/de/Katzen`, { method: 'PUT' });
     assert.equal(stats().seen_tokens, 1, 'seen counts exact forms: Katzen, not Katze');
-    await fetch(`${base}/api/known/de/katze`, { method: 'DELETE' });
+    await mark('katze', null);
     assert.equal(stats().known_count, 0);
+    // A lemma has one mark: familiar replaces known, and counts nowhere.
+    await mark('katze', 'known');
+    await mark('katze', 'familiar');
+    assert.deepEqual([db.getText(id).known, db.getText(id).familiar, stats().known_count], [[], ['katze'], 0]);
+    assert.equal(stats().lemma_count, 4, 'familiar words still count as words');
+    // Ignored: out of every count, seen included (Katzen was seen above).
+    await mark('katze', 'ignored');
+    assert.deepEqual(db.getText(id).ignored, ['katze']);
+    assert.deepEqual([stats().lemma_count, stats().token_count, stats().seen_tokens], [3, 4, 0]);
+    assert.equal(db.getText(id).familiar.length, 0, 'ignoring replaced familiar');
+    await mark('katze', null);
+    assert.deepEqual([stats().lemma_count, stats().token_count, stats().seen_tokens], [4, 7, 1], 'un-ignoring brings it all back');
+    assert.equal((await mark('katze', 'nonsense')).status, 400);
     assert.equal(calls.gloss, 1, 'counting lemmas costs no Gemini calls');
   }
 

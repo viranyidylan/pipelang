@@ -11,6 +11,8 @@
   --highlight: #ece8dc;
   --unseen: #dfb0aa;
   --seen: #a9c9a8;
+  /* Halfway from seen to known (no underline): the seen green, faded. Follows --seen in both themes. */
+  --familiar: color-mix(in srgb, var(--seen) 45%, transparent);
   --speaking: #efe9d6;
   --error: #9b3b2e;
   --noted: #e6ecf3;
@@ -121,7 +123,30 @@ a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset:
 /* Friendly note (word parts, endings in plain English) above the formal grammar note. */
 .popup-hint { color: var(--ink-soft); font-size: 0.9rem; margin-top: 0.15rem; }
 .popup-note { color: var(--ink-faint); font-size: 0.85rem; font-style: italic; }
-.popup-status { color: var(--ink-faint); font-size: 0.8rem; border-top: 1px solid var(--rule); margin-top: 0.35rem; padding-top: 0.3rem !important; }
+.popup-status {
+  display: flex !important; align-items: center; gap: 0.4rem;
+  color: var(--ink-faint); font-size: 0.72rem; border-top: 1px solid var(--rule); margin-top: 0.35rem; padding-top: 0.4rem !important;
+}
+/* seen → familiar → known: one track, each step's bar the underline it gives the word. Steps up to the
+   word's level are lit; the current one is filled. */
+.levels { display: flex; flex: 1; }
+.levels.off { opacity: 0.4; }
+.level {
+  flex: 1; border: none; background: none; padding: 0.1rem 0.3rem 0.15rem; font: inherit; color: var(--ink-faint);
+  border-bottom: 3px solid var(--bar); opacity: 0.45; cursor: pointer;
+}
+.level.seen { --bar: var(--seen); }
+.level.familiar { --bar: var(--familiar); }
+.level.known { --bar: var(--rule); }
+.level.reached { opacity: 1; }
+.level.current { color: var(--ink); background: var(--highlight); border-radius: 2px 2px 0 0; }
+.level:hover { color: var(--ink); opacity: 1; }
+.level-ignore {
+  border: none; background: none; padding: 0 0.1rem; font-size: 0.95rem; line-height: 1;
+  color: var(--ink-faint); opacity: 0.6; cursor: pointer;
+}
+.level-ignore:hover { opacity: 1; }
+.level-ignore.on { color: var(--ink); opacity: 1; }
 
 .audio { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin-top: 1.5rem; font-size: 0.95rem; }
 .audio .media { margin-left: auto; display: flex; gap: 0.6rem; align-items: baseline; }
@@ -190,7 +215,9 @@ select.move {
 h2 .link { text-transform: none; letter-spacing: 0; margin-left: 0.5rem; font-size: 0.85rem; }
 
 /* --- Known words (marked by hand): plain text, no underline --- */
-.word.known .word-text { text-decoration-color: transparent; }
+/* Hand-set marks (by lemma) win over seen/unseen: familiar gets its own colour, known and ignored none. */
+.word.familiar:not(.quiet) .word-text { text-decoration-color: var(--familiar); }
+.word.known .word-text, .word.ignored .word-text { text-decoration-color: transparent; }
 .popup-listen { float: right; margin-left: 0.5rem; font-size: 1rem; line-height: 1; }
 
 /* Loop chunk size switch: easy · medium · hard */

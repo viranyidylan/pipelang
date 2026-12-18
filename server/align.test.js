@@ -4,6 +4,7 @@ import { alignSentences } from './align.js';
 import { splitSentences, tokenize, splitHeard } from './segment.js';
 import { transcriptText } from './stt.js';
 import { chunkSentences, SIZES } from './chunks.js';
+import { groundedPoints } from './translate.js';
 
 const text = 'Szia! A kőből épült házainkban öröm lakni. Tegnap elmentünk a piacra.';
 const sentences = splitSentences(text, 'hu').map((s) => ({ tokens: tokenize(s, 'hu') }));
@@ -109,6 +110,21 @@ for (const TARGET of Object.values(SIZES)) {
   });
   if (TARGET < 150) assert.deepEqual(chunks.find(([a]) => a === 5), [5, 5], 'a sentence over the target is a chunk on its own');
   assert.deepEqual(chunkSentences([]), []);
+}
+
+// Step-3 notes must be anchored in the chunk: the quote in the text, the focus word in the quote.
+{
+  const chunk = 'A királykisasszony az almát ledobta. Egyszer, honnan, honnan nem, oda betörik egy legényke.';
+  const pt = (quote, focus) => ({ quote, focus });
+  const kept = groundedPoints([
+    pt('az almát ledobta', 'almát'), // fine
+    pt('Oda betörik  egy legényke', 'betörik'), // case and spacing don't matter
+    pt('oda betörik egy legényke', 'lányát'), // the real bug: a focus word that isn't in the quote
+    pt('a lányát adja', 'lányát'), // a quote that isn't in the chunk
+    pt('almát', ''), // no focus
+  ], chunk, 'hu');
+  assert.deepEqual(kept.map((p) => p.focus), ['almát', 'betörik']);
+  assert.equal(groundedPoints([pt('買いました', '買い')], '昨日、本を買いました。', 'ja').length, 1, 'no spaces needed');
 }
 
 console.log('align: all tests passed');

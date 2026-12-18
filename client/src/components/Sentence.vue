@@ -12,10 +12,10 @@ const props = defineProps({
   wordsError: String,
   isSeen: { type: Function, required: true },
   isNoted: { type: Function, default: () => false }, // (s, tokenIndex): loop mode step 3, part of a note's quote
-  isKnown: { type: Function, default: () => false }, // (s, tokenIndex) -> marked known (by lemma)
+  markOf: { type: Function, default: () => null }, // (s, tokenIndex) -> 'familiar' | 'known' | 'ignored' | null (by lemma)
   lookups: { type: Boolean, default: true }, // false: no pop-ups or clicks (loop mode's listening steps)
 });
-const emit = defineEmits(['word-click', 'word-hover', 'retry-words', 'unsee', 'known', 'listen']);
+const emit = defineEmits(['word-click', 'word-hover', 'retry-words', 'seen', 'mark', 'listen']);
 
 const hovered = ref(null);
 const active = computed(() => hovered.value ?? props.selected);
@@ -32,7 +32,7 @@ function enter(i) {
     <span
       v-if="tok.w"
       class="word"
-      :class="{ selected: selected === i, seen: isSeen(tok), unseen: !isSeen(tok), known: isKnown(s, i), noted: isNoted(s, i), quiet: !lookups }"
+      :class="[markOf(s, i), { selected: selected === i, seen: isSeen(tok), unseen: !isSeen(tok), noted: isNoted(s, i), quiet: !lookups }]"
       @mouseenter="enter(i)"
       @mouseleave="hovered = null"
       @click="lookups && emit('word-click', tok, i)"
@@ -45,11 +45,10 @@ function enter(i) {
         :loading="wordsLoading"
         :error="wordsError"
         :seen="isSeen(tok)"
-        :known="isKnown(s, i)"
+        :mark="markOf(s, i)"
         @retry="emit('retry-words')"
-        @unsee="emit('unsee', tok)"
-        @know="emit('known', i, true)"
-        @unknow="emit('known', i, false)"
+        @seen="(v) => emit('seen', tok, v)"
+        @mark="(m) => emit('mark', i, m)"
         @listen="emit('listen', i)"
         @click.stop
       /></span>

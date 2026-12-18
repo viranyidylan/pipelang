@@ -163,16 +163,19 @@ function seen(value) {
 app.put('/api/seen/:lang/:word', seen(true));
 app.delete('/api/seen/:lang/:word', seen(false));
 
-// Mark a lemma known (PUT) or not (DELETE). Only ever by hand, from the word pop-up.
-function known(value) {
-  return (req, res) => {
-    if (!isLang(req.params.lang)) return badLang(res);
-    db.setKnown(req.params.lang, req.params.lemma, value);
-    res.status(204).end();
-  };
-}
-app.put('/api/known/:lang/:lemma', known(true));
-app.delete('/api/known/:lang/:lemma', known(false));
+// Give a lemma a mark (PUT /api/marks/:lang/:lemma/known|familiar|ignored), replacing any other, or clear
+// it (DELETE /api/marks/:lang/:lemma). Only ever by hand, from the word pop-up.
+app.put('/api/marks/:lang/:lemma/:mark', (req, res) => {
+  if (!isLang(req.params.lang)) return badLang(res);
+  if (!db.MARKS.includes(req.params.mark)) return res.status(400).json({ error: 'Unknown mark' });
+  db.setMark(req.params.lang, req.params.lemma, req.params.mark);
+  res.status(204).end();
+});
+app.delete('/api/marks/:lang/:lemma', (req, res) => {
+  if (!isLang(req.params.lang)) return badLang(res);
+  db.setMark(req.params.lang, req.params.lemma, null);
+  res.status(204).end();
+});
 
 app.post('/api/sentences/:id/translation',
   cachedLookup('translation', 'translation', (s) => providers.translate(s), db.saveTranslation));
@@ -227,19 +230,21 @@ app.post('/api/words-batch', async (req, res) => {
 });
 
 // POST /api/texts/:id/chunks/:size/:k/notes -> { notes, cached }
-// Loop mode step 3: the points worth noticing in chunk k of a size (db.getText's `chunks`), made once.
+// Loop mode step 3: the points worth noticing in chunk k of a size (db.getText's `chunks`), pitched at
+// that size's level, made once per size.
 app.post('/api/texts/:id/chunks/:size/:k/notes', async (req, res) => {
   const text = db.getText(Number(req.params.id));
   const chunk = Object.hasOwn(text?.chunks ?? {}, req.params.size) ? text.chunks[req.params.size][Number(req.params.k)] : null;
   if (!chunk) return res.status(404).json({ error: 'Not found' });
   const [from, to] = chunk;
-  const stored = db.getChunkNotes(text.id, from, to);
+  const { size } = req.params;
+  const stored = db.getChunkNotes(text.id, size, from, to);
   if (stored) return res.json({ notes: stored, cached: true });
-  const key = `notes:${text.id}:${from}:${to}`;
+  const key = `notes:${text.id}:${size}:${from}:${to}`;
   if (!inFlight.has(key)) {
-    const passage = text.sentences.slice(from, to + 1).map((s) => s.text).join(' ');
-    inFlight.set(key, providers.notes(text.id, from, to, passage, text.lang)
-      .then((notes) => { db.saveChunkNotes(text.id, from, to, notes); return notes; })
+    const chunkSentences = text.sentences.slice(from, to + 1).map(({ text: t, translation }) => ({ text: t, translation }));
+    inFlight.set(key, providers.notes(text.id, size, from, to, chunkSentences, text.lang)
+      .then((notes) => { db.saveChunkNotes(text.id, size, from, to, notes); return notes; })
       .finally(() => inFlight.delete(key)));
   }
   try {
