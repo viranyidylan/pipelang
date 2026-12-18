@@ -8,7 +8,7 @@ A LingQ-style reader for Hungarian, German, Xhosa, French and Japanese, planned 
 
 ## Working here
 - The user runs `npm run dev` themselves. Don't start it in the background without checking first: a second Vite refuses to start, and a stale server holding :3001 hides new code.
-- There's no git repo. Secrets live in `.env`. Check whether a key is set with `grep -q '^KEY=.\+' .env`, and never print the values.
+- It's a git repo, pushed to GitHub (`viranyidylan/pipelang`, pinned on the user's profile), working on `main`. Commit and push only when asked. Secrets live in `.env`, which is gitignored along with `server/data/` (the library and media). Check whether a key is set with `grep -q '^KEY=.\+' .env`, and never print the values.
 - There's no browser here. Verify UI changes with `npx vite build` (in `client/`, then delete `dist/`), and say they're untested in the browser. The server can be tested with small `node --env-file=../.env` scripts in `server/`. `npm test` runs the alignment and guardrail tests (no network calls). Importing `db.js` from a script opens the real library (`server/data/pipelang.db`).
 - Node's default happy-eyeballs timeout is too short on this WSL network: npm and fetch time out while curl works. That's why the server scripts carry `--network-family-autoselection-attempt-timeout=3000`. Use the same flag (or `NODE_OPTIONS`) for ad-hoc Node and npm.
 
