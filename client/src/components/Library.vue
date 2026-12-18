@@ -68,16 +68,18 @@ const ytUrl = ref('');
 const ytJob = ref(null);
 const ytError = ref('');
 let ytTimer = null;
-const YT_STATUS = { info: 'Reading the link…', downloading: 'Downloading', splitting: 'Splitting into parts…' };
+const YT_STATUS = { starting: 'Starting import…', info: 'Reading the link…', downloading: 'Downloading', splitting: 'Splitting into parts…' };
 
 async function importYoutube() {
   ytError.value = '';
+  ytJob.value = { status: 'starting' };
   try {
     const { importId } = await api.importYoutube(props.language.code, ytUrl.value.trim());
     ytJob.value = { status: 'info' };
     pollImport(importId);
   } catch (e) {
     ytError.value = e.message;
+    ytJob.value = null;
   }
 }
 
@@ -153,11 +155,15 @@ onBeforeUnmount(() => clearTimeout(ytTimer));
     <h2>From YouTube</h2>
     <form class="yt" @submit.prevent="importYoutube">
       <input v-model="ytUrl" placeholder="A YouTube video or playlist link" :disabled="Boolean(ytJob)" />
-      <button :disabled="!ytUrl.trim() || Boolean(ytJob)">Import</button>
+      <button :disabled="!ytUrl.trim() || Boolean(ytJob)">{{ ytJob ? 'Importing…' : 'Import' }}</button>
     </form>
-    <p v-if="ytJob" class="muted">
+    <p v-if="ytJob" class="muted" role="status" aria-live="polite">
+      <template v-if="ytJob.status !== 'starting'">
+        <strong>Import started — it’s running in the background.</strong><br />
+      </template>
       {{ YT_STATUS[ytJob.status] ?? 'Importing…' }}
       <template v-if="ytJob.status === 'downloading' && ytJob.progress != null">{{ Math.round(ytJob.progress * 100) }}%</template>
+      <template v-if="ytJob.status !== 'starting'"><br />This page will open your lesson when it’s ready.</template>
     </p>
     <p v-else-if="ytError" class="error">{{ ytError }}</p>
     <p v-else class="file muted">
