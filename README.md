@@ -1,6 +1,6 @@
 # Pipelang
 
-Learn a language by reading and listening to real things.
+Study languages by reading and listening to content you choose.
 
 Paste in a text, or add a recording or a YouTube video, and Pipelang turns it into a lesson. Click any word to see what it means, and turn on a translation when you're stuck. As you go, it keeps track of the words you've seen and the ones you know.
 
